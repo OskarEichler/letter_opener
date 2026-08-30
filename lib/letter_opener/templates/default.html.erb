@@ -104,7 +104,7 @@
             <dt>Attachments:</dt>
             <dd>
             <% @attachments.each do |filename, path| %>
-              <a href="<%= path %>"><%= filename %></a>&nbsp;
+              <a href="<%= h path %>"><%= h filename.to_s %></a>&nbsp;
             <% end %>
             </dd>
           <% end %>
