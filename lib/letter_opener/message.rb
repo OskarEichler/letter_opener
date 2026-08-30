@@ -17,6 +17,7 @@ module LetterOpener
     end
 
     ERROR_MSG = '%s or default configuration must be given'.freeze
+    AUTO_LINK_PATTERN = URI::DEFAULT_PARSER.make_regexp(%w[https http]).freeze
 
     def initialize(mail, options = {})
       @mail = mail
@@ -49,7 +50,7 @@ module LetterOpener
             File.open(path, 'wb') { |f| f.write(content) }
           end
 
-          @attachments << [attachment.filename, "attachments/#{filename}"]
+          @attachments << [attachment.filename, attachment_path(attachment)]
         end
       end
 
@@ -75,9 +76,10 @@ module LetterOpener
     def body
       @body ||= begin
         body = (@part || @mail).decoded
+        body = body.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
 
         mail.attachments.each do |attachment|
-          body.gsub!(attachment.url, "attachments/#{attachment_filename(attachment)}")
+          body.gsub!(attachment.url, attachment_path(attachment))
         end
 
         body
@@ -121,7 +123,7 @@ module LetterOpener
     end
 
     def auto_link(text)
-      text.gsub(URI::Parser.new.make_regexp(%W[https http])) do |link|
+      text.gsub(AUTO_LINK_PATTERN) do |link|
         "<a href=\"#{ link }\">#{ link }</a>"
       end
     end
@@ -135,6 +137,13 @@ module LetterOpener
       @attachment_filenames.fetch(attachment) { normalized_attachment_filename(attachment) }.dup
     end
 
+    def attachment_path(attachment)
+      encoded = attachment_filename(attachment).gsub(/["'<>&?#]/) do |character|
+        format("%%%02X", character.ord)
+      end
+      "attachments/#{encoded}"
+    end
+
     def build_attachment_filenames
       filenames = {}.compare_by_identity
       used = {}
@@ -143,26 +152,35 @@ module LetterOpener
       mail.attachments.each do |attachment|
         original = normalized_attachment_filename(attachment)
         filename = original
+        key = attachment_filename_key(filename)
         extension = File.extname(original)
         stem = File.basename(original, extension)
-        while used.key?(filename)
+        while used.key?(key)
           suffixes[original] += 1
           filename = "#{stem}-#{suffixes[original]}#{extension}"
+          key = attachment_filename_key(filename)
         end
-        used[filename] = true
+        used[key] = true
         filenames[attachment] = filename
       end
       filenames
     end
 
-    def normalized_attachment_filename(attachment)
-      # Copied from https://github.com/rails/rails/blob/6bfc637659248df5d6719a86d2981b52662d9b50/activestorage/app/models/active_storage/filename.rb#L57
-      attachment.filename.encode(
-        Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "�").strip.tr("\u{202E}%$|:;/\t\r\n\\", "-"
-      )
+    def attachment_filename_key(filename)
+      filename.unicode_normalize(:nfc).downcase(:fold)
     end
 
-    private :build_attachment_filenames, :normalized_attachment_filename
+    def normalized_attachment_filename(attachment)
+      # Copied from https://github.com/rails/rails/blob/6bfc637659248df5d6719a86d2981b52662d9b50/activestorage/app/models/active_storage/filename.rb#L57
+      filename = attachment.filename.to_s.encode(
+        Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "�").strip.tr("\u{202E}%$|:;/\t\r\n\\", "-"
+      )
+      filename.gsub!(/[[:cntrl:]]/, "-")
+      filename = "attachment" if filename.empty? || filename == "." || filename == ".."
+      filename
+    end
+
+    private :attachment_filename_key, :build_attachment_filenames, :normalized_attachment_filename
 
     def <=>(other)
       order = %w[rich plain]
